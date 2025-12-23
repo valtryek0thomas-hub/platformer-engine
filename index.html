@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Platformer Engine</title>
+<style>
+body { margin: 0; background: black; touch-action: none; }
+canvas { display: block; margin: auto; background: #87ceeb; }
+
+#ui, #panel { 
+  position: fixed; left: 10px; color: white; font-family: monospace; 
+  background: rgba(0,0,0,0.6); padding: 8px; border-radius: 5px; 
+}
+#ui { top: 10px; }
+#panel { top: 80px; }
+
+textarea { width: 260px; height: 120px; margin-top: 5px; font-family: monospace; }
+button { margin-right: 4px; }
+
+#mobileControls {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 20px;
+  z-index: 10;
+}
+.touchButton {
+  width: 60px; height: 60px;
+  background: rgba(0,0,0,0.5);
+  border-radius: 10px;
+  text-align: center;
+  line-height: 60px;
+  font-size: 24px;
+  color: white;
+  user-select: none;
+  touch-action: none;
+}
+</style>
+</head>
+<body>
+
+<div id="ui">MODE: EDIT (E)</div>
+
+<div id="panel">
+  <button id="copyBtn">COPY</button>
+  <button id="loadBtn">LOAD</button><br>
+  <textarea id="levelText" placeholder="Paste level text here"></textarea>
+</div>
+
+<canvas id="game" width="800" height="450"></canvas>
+
+<div id="mobileControls">
+  <div class="touchButton" id="leftBtn">◀</div>
+  <div class="touchButton" id="rightBtn">▶</div>
+  <div class="touchButton" id="jumpBtn">▲</div>
+  <div class="touchButton" id="editBtn">✎</div>
+</div>
+
+<script>
+window.onload = function(){
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const ui = document.getElementById("ui");
+
+const tileSize = 40;
+let cols = 50;
+let rows = 15;
+
+// ===== GAME STATE =====
+let gameState = "title"; 
+let editMode = true;
+
+// ===== LOAD OR CREATE LEVEL =====
+let level = JSON.parse(localStorage.getItem("level"));
+if (!level) {
+  level = [];
+  for (let y = 0; y < rows; y++) {
+    level[y] = [];
+    for (let x = 0; x < cols; x++) {
+      level[y][x] = (y === rows - 1) ? "#" : ".";
+    }
+  }
+}
+
+// ===== PLAYER =====
+const player = { x: 100, y: 0, w: 30, h: 30, vx: 0, vy: 0, onGround: false };
+
+// ===== INPUT =====
+const keys = {};
+addEventListener("keydown", e => {
+  if(e.repeat) return; 
+  keys[e.key] = true;
+  if(e.key.toLowerCase() === "e") toggleEdit(); 
+  if(e.key.toLowerCase() === "r") resetPlayer();
+});
+addEventListener("keyup", e => keys[e.key] = false);
+
+// ===== TOUCH BUTTONS =====
+const leftBtn = document.getElementById("leftBtn");
+const rightBtn = document.getElementById("rightBtn");
+const jumpBtn = document.getElementById("jumpBtn");
+const editBtn = document.getElementById("editBtn");
+
+let leftDown=false, rightDown=false, jumpDown=false;
+
+function setupTouch(btn, callback){
+  btn.addEventListener("touchstart", e=>{ e.preventDefault(); callback(true); });
+  btn.addEventListener("touchend", e=>{ e.preventDefault(); callback(false); });
+  btn.addEventListener("touchcancel", e=>{ e.preventDefault(); callback(false); });
+}
+setupTouch(leftBtn, v=>leftDown=v);
+setupTouch(rightBtn, v=>rightDown=v);
+setupTouch(jumpBtn, v=>jumpDown=v);
+setupTouch(editBtn, v=>{ if(v) toggleEdit(); });
+
+// ===== MOUSE EDITOR / TITLE SCREEN =====
+canvas.addEventListener("click", e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  if (gameState==="title"){
+    if(mx>canvas.width/2-100 && mx<canvas.width/2+100 &&
+       my>canvas.height/2 && my<canvas.height/2+60){
+      gameState="edit";
+    }
+    return;
+  }
+
+  if(editMode){
+    const camX = player.x - canvas.width/2;
+    const camY = player.y - canvas.height/2;
+    let tx = Math.floor((mx + camX)/tileSize);
+    let ty = Math.floor((my + camY)/tileSize);
+
+    // dynamically expand level array
+    while (ty >= level.length) {
+      const newRow = [];
+      for(let x=0; x<cols; x++) newRow[x] = ".";
+      level.push(newRow);
+    }
+
+    if(tx < 0) tx = 0;
+    if(tx >= cols) tx = cols - 1;
+
+    level[ty][tx] = (level[ty][tx]==="#" ? "." : "#");
+    localStorage.setItem("level", JSON.stringify(level));
+  }
+});
+
+// ===== PHYSICS =====
+const gravity = 0.8, speed = 5, jumpPower = 14;
+function resetPlayer(){ player.x=100; player.y=0; player.vx=0; player.vy=0; }
+
+function toggleEdit(){
+  editMode = !editMode;
+  ui.textContent = "MODE: " + (editMode ? "EDIT (E)" : "PLAY (E)");
+
+  if(!editMode){
+    player.vx = 0;
+    player.vy = 0;
+    player.onGround = false;
+    checkGround();
+  }
+}
+
+// ===== GAME LOOP =====
+function update(){
+  if(gameState!=="title"){
+    if(editMode){
+      if(keys["ArrowLeft"] || leftDown) player.x -= speed;
+      if(keys["ArrowRight"] || rightDown) player.x += speed;
+      if(keys["ArrowUp"] || jumpDown) player.y -= speed;
+      if(keys["ArrowDown"] || keys["s"]) player.y += speed;
+    }else{
+      player.vx = 0;
+      if(keys["ArrowLeft"] || leftDown) player.vx = -speed;
+      if(keys["ArrowRight"] || rightDown) player.vx = speed;
+      if((keys["ArrowUp"] || keys[" "] || jumpDown) && player.onGround){
+        player.vy = -jumpPower;
+        player.onGround = false;
+      }
+      player.vy += gravity;
+      move(player.vx, player.vy);
+      checkGround();
+    }
+  }
+  draw();
+  requestAnimationFrame(update);
+}
+
+// ===== COLLISION =====
+function move(dx,dy){
+  player.x += dx;
+  for(let y=0;y<level.length;y++){
+    for(let x=0;x<cols;x++){
+      if(level[y][x]==="#"){
+        const tile={x:x*tileSize, y:y*tileSize, w:tileSize, h:tileSize};
+        if(collide(player,tile)){
+          if(dx>0) player.x = tile.x - player.w;
+          if(dx<0) player.x = tile.x + tile.w;
+        }
+      }
+    }
+  }
+
+  let step = dy>0 ? 1 : -1;
+  for(let i=0;i<Math.abs(dy);i++){
+    player.y += step;
+    for(let y=0;y<level.length;y++){
+      for(let x=0;x<cols;x++){
+        if(level[y][x]==="#"){
+          const tile={x:x*tileSize, y:y*tileSize, w:tileSize, h:tileSize};
+          if(collide(player,tile)){
+            if(step>0){ player.y=tile.y - player.h; player.vy=0; player.onGround=true; }
+            if(step<0){ player.y=tile.y + tile.h; player.vy=0; }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ===== CHECK GROUND =====
+function checkGround(){
+  player.onGround = false;
+  for(let y=0; y<level.length; y++){
+    for(let x=0; x<cols; x++){
+      if(level[y][x]==="#"){
+        const tile = {x:x*tileSize, y:y*tileSize, w:tileSize, h:tileSize};
+        if(player.y + player.h === tile.y &&
+           player.x + player.w > tile.x && player.x < tile.x + tile.w){
+          player.onGround = true;
+        }
+      }
+    }
+  }
+}
+
+// ===== COLLISION CHECK =====
+function collide(a,b){
+  return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+}
+
+// ===== DRAW =====
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  if(gameState==="title"){
+    ctx.fillStyle="#222"; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle="white"; ctx.font="50px Arial"; ctx.textAlign="center";
+    ctx.fillText("MY PLATFORMER ENGINE", canvas.width/2, canvas.height/2-50);
+    ctx.fillStyle="#555"; ctx.fillRect(canvas.width/2-100, canvas.height/2, 200,60);
+    ctx.fillStyle="white"; ctx.font="30px Arial"; ctx.fillText("START", canvas.width/2, canvas.height/2+40);
+    return;
+  }
+
+  const camX = player.x - canvas.width/2;
+  const camY = player.y - canvas.height/2;
+
+  for(let y=0;y<level.length;y++){
+    for(let x=0;x<cols;x++){
+      if(level[y][x]==="#"){
+        ctx.fillStyle="#444";
+        ctx.fillRect(x*tileSize - camX, y*tileSize - camY, tileSize, tileSize);
+      }
+    }
+  }
+
+  ctx.fillStyle="red";
+  ctx.fillRect(player.x - camX, player.y - camY, player.w, player.h);
+}
+
+// ===== SAVE / LOAD =====
+
+// COPY button
+document.getElementById("copyBtn").addEventListener("click", function(){
+    const levelText = level.map(r => r.join("")).join("\n");
+    navigator.clipboard.writeText(levelText).then(() => {
+        alert("Level code copied to clipboard!");
+    }).catch(err => {
+        alert("Clipboard copy failed. Copy manually from textarea.");
+        document.getElementById("levelText").value = levelText;
+    });
+});
+
+// LOAD button
+document.getElementById("loadBtn").addEventListener("click", function(){
+    const text = document.getElementById("levelText").value.trim();
+    if(!text) return;
+    const lines = text.split("\n");
+    level.length = 0;
+    const maxCols = Math.max(cols, ...lines.map(l => l.length));
+    for(let y=0;y<lines.length;y++){
+        level[y] = [];
+        for(let x=0;x<maxCols;x++){
+            level[y][x] = lines[y][x] ? lines[y][x] : ".";
+        }
+    }
+    rows = level.length;
+    cols = maxCols;
+    localStorage.setItem("level", JSON.stringify(level));
+    alert("Level loaded successfully!");
+});
+
+update();
+} // end window.onload
+</script>
+
+</body>
+</html>
+
